@@ -21,7 +21,7 @@ from typing import Callable
 import numpy as np
 
 from . import ucn
-from .vcs import ABORTED, ENDED, IDLE, RUNNING, Vcs, VcsError
+from .vcs import ABORTED, ENDED, IDLE, RUNNING, Vcs, VcsError, vcs_window_state
 
 
 @dataclass
@@ -128,6 +128,13 @@ class ResonanceRun(threading.Thread):
             return f"{name} at {pk[k]:.1f} g exceeds the limit of {self.plan.limit_g:g} g"
         return ""
 
+    def _healthy(self, what: str) -> None:
+        hung, message = vcs_window_state()
+        if message:
+            raise VcsError(f"VCS shows an error while {what}: {message}. Close that box in VCS.")
+        if hung:
+            raise VcsError(f"VCS stopped responding while {what}")
+
     def _wait(self, seconds: float, what: str) -> None:
         """Sleep while watching VCS, the sensors and the stop button."""
         t_end = time.time() + seconds
@@ -161,12 +168,13 @@ class ResonanceRun(threading.Thread):
         proj = out / f"{tag}.ucn"
         made = ucn.make_dwell(p.template, proj, freq, step.level_g, seconds)
         self.log(f"{step.label}: project {proj.name} ({made.describe()})")
+        self._healthy("before opening the project")
         self.vcs.open_project(proj)
-        time.sleep(1.5)
+        for _ in range(8):                                   # give VCS time to read it, and watch it do so
+            time.sleep(0.5)
+            self._healthy("opening the project")
         s = self.vcs.status()
-        if not s.connected:
-            raise VcsError("VCS does not answer. Start Vibration Control and open the Sine test first.")
-        if s.run not in (IDLE, ENDED, ABORTED):
+        if s.connected and s.run not in (IDLE, ENDED, ABORTED):
             raise VcsError(f"VCS is busy: {s.line()}")
         self.vcs.start()
         self.state = "starting"
@@ -184,6 +192,9 @@ class ResonanceRun(threading.Thread):
                 raise VcsError(f"VCS aborted: {s.abort_text or 'no reason given'}")
             if time.time() - t0 > p.start_timeout_s:
                 raise VcsError("VCS did not reach the running state (a dialog may be waiting in VCS)")
+            if not s.connected and time.time() - t0 > 20:
+                raise VcsError("VCS did not react to the start command")
+            self._healthy("starting")
             over = self._over_limit()
             if over:
                 raise VcsError(over)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -17,7 +16,6 @@ from ..shaker import ucn
 from ..shaker.resonance import Plan, ResonanceRun, Step
 from ..shaker.vcs import Vcs, VcsError
 
-VCS_CURRENT = Path(r"C:\Program Files (x86)\Econ\VCS\Default Data\CurParamSet.xhl")
 DEFAULT_TEMPLATE = Path("outputs") / "vcs" / "dwell_template.ucn"
 COLS = ["Run", "Mode", "Frequency (Hz)", "Damping (%)", "Half-power band (Hz)", "Base level (g peak)"]
 
@@ -48,8 +46,6 @@ class ResonanceDialog(QDialog):
         self.tpl_edit = QLineEdit(str(self.settings.value("vcs_template", "") or DEFAULT_TEMPLATE))
         row.addWidget(self.tpl_edit, stretch=1)
         b = QPushButton("Browse…"); b.clicked.connect(self._browse); row.addWidget(b)
-        b = QPushButton("From VCS's last settings"); b.clicked.connect(self._from_vcs); row.addWidget(b)
-        b.setToolTip("Copies the settings VCS used last. They must be a Sine test with one Dwell entry in the schedule.")
         lay.addLayout(row)
         self.tpl_label = QLabel("")
         self.tpl_label.setWordWrap(True)
@@ -161,26 +157,16 @@ class ResonanceDialog(QDialog):
     # -- template --------------------------------------------------------------
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "VCS sine project with one dwell entry", str(Path(self.tpl_edit.text()).parent),
-                                              "VCS project (*.ucn *.xhl)")
+                                              "VCS project (*.ucn)")
         if path:
             self.tpl_edit.setText(path)
             self._show_template()
 
-    def _from_vcs(self) -> None:
-        try:
-            p = ucn.read(VCS_CURRENT)
-            if p.entries[0].kind != ucn.DWELL:
-                raise ucn.UcnError("VCS's last settings are not a single dwell")
-            DEFAULT_TEMPLATE.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(VCS_CURRENT, DEFAULT_TEMPLATE)
-            self.tpl_edit.setText(str(DEFAULT_TEMPLATE))
-        except (OSError, ucn.UcnError) as exc:
-            self._append(f"cannot use VCS's last settings: {exc}")
-        self._show_template()
-
     def _show_template(self) -> bool:
         path = self.tpl_edit.text().strip()
         try:
+            if Path(path).suffix.lower() != ".ucn":
+                raise ucn.UcnError("not a project saved by VCS (*.ucn)")
             p = ucn.read(path)
             if p.entries[0].kind != ucn.DWELL:
                 raise ucn.UcnError("the schedule entry is not a dwell")
@@ -190,7 +176,7 @@ class ResonanceDialog(QDialog):
             return True
         except (OSError, ucn.UcnError) as exc:
             self.tpl_label.setText(f"Template not usable: {exc}. In VCS make a Sine test with a flat two-point profile and "
-                                   "one Dwell entry in the schedule, run it once, then press \"From VCS's last settings\".")
+                                   "one Dwell entry in the schedule, then File > Save As a project (*.ucn) and choose it here.")
             self.tpl_label.setStyleSheet("color: #e06c75;")
             return False
 

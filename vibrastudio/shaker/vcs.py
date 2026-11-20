@@ -99,6 +99,67 @@ def vcs_process_running() -> bool:
         return False
 
 
+def vcs_window_state() -> tuple[bool, str]:
+    """(VCS main window hung?, text of a message box VCS is showing or holding, '' if none).
+
+    A project VCS cannot read leaves it with an error box (sometimes not even shown) or busy forever;
+    the remote interface reports nothing of that, so the windows are looked at directly.
+    """
+    import ctypes
+    from ctypes import wintypes
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq VCSTest.exe", "/NH", "/FO", "CSV"], capture_output=True,
+                             text=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        pids = {int(line.split(",")[1].strip('"')) for line in out.splitlines() if line.startswith('"VCSTest.exe"')}
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return False, ""
+    if not pids:
+        return False, ""
+    u = ctypes.WinDLL("user32")
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def text(h) -> str:
+        buf = ctypes.create_unicode_buffer(512)
+        u.GetWindowTextW(h, buf, 512)
+        return buf.value
+
+    def cls(h) -> str:
+        buf = ctypes.create_unicode_buffer(128)
+        u.GetClassNameW(h, buf, 128)
+        return buf.value
+
+    tops: list[int] = []
+
+    def on_top(h, _l):
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value in pids:
+            tops.append(h)
+        return True
+
+    u.EnumWindows(proc(on_top), 0)
+    hung, message, main_disabled = False, "", False
+    for h in tops:
+        c = cls(h)
+        if c.startswith("Afx:") and u.IsWindowVisible(h):
+            hung = hung or bool(u.IsHungAppWindow(h))
+            main_disabled = main_disabled or not u.IsWindowEnabled(h)
+        if c == "#32770":
+            kids: list[int] = []
+
+            def on_kid(k, _l):
+                kids.append(k)
+                return True
+
+            u.EnumChildWindows(h, proc(on_kid), 0)
+            words = [text(k) for k in kids if cls(k) == "Static" and text(k).strip()]
+            if words and (u.IsWindowVisible(h) or True):
+                message = " / ".join(words)[:200]
+    if message and not (main_disabled or hung):
+        message = ""                      # a message box kept from earlier, nothing is waiting
+    return hung, message
+
+
 def _com_dir() -> Path:
     """Private folder with VCSCtrlSrv.dll and the manifest (made on first use)."""
     d = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "VibraStudio" / "vcs_com"
