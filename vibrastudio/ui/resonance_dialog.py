@@ -34,12 +34,18 @@ class ResonanceDialog(QDialog):
         self.heights = heights or {}
         self.vcs = Vcs()
         self.run: ResonanceRun | None = None
+        self._current = ""
         self.settings = QSettings("VibraStudio", "VibraStudio")
 
         lay = QVBoxLayout(self)
         self.vcs_label = QLabel("VCS: …")
         self.vcs_label.setWordWrap(True)
         lay.addWidget(self.vcs_label)
+        self.banner = QLabel("")
+        self.banner.setAlignment(Qt.AlignCenter)
+        self.banner.setMinimumHeight(64)
+        lay.addWidget(self.banner)
+        self._banner("idle")
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Template project"))
@@ -103,6 +109,27 @@ class ResonanceDialog(QDialog):
         self.timer = QTimer(self); self.timer.setInterval(1000); self.timer.timeout.connect(self._poll); self.timer.start()
         self._poll()
 
+    def _banner(self, state: str, text: str = "") -> None:
+        """Large sign readable from across the room: when to press record on the camera."""
+        look = {"idle": ("#3a3f4b", "#9aa0aa", "not running"),
+                "wait": ("#3a3f4b", "#e5c07b", text or "WAIT"),
+                "record": ("#c0392b", "#ffffff", text or "RECORD NOW"),
+                "done": ("#2e7d32", "#ffffff", text or "DONE")}[state]
+        self.banner.setText(look[2])
+        self.banner.setStyleSheet(f"background: {look[0]}; color: {look[1]}; font-size: 30px; font-weight: bold; border-radius: 6px;")
+
+    @staticmethod
+    def _beep(pattern: tuple) -> None:
+        def run() -> None:
+            try:
+                import winsound
+                for f, ms in pattern:
+                    winsound.Beep(f, ms)
+            except Exception:  # noqa: BLE001 - no sound device is not a reason to stop
+                pass
+        import threading
+        threading.Thread(target=run, daemon=True).start()
+
     # -- table ---------------------------------------------------------------
     def _add_row(self, m: dict | None, level: float | None = None) -> None:
         r = self.table.rowCount()
@@ -126,6 +153,8 @@ class ResonanceDialog(QDialog):
         self.table.setRowCount(0)
         for st in plan.get("steps", []):
             self._add_row({"fn": float(st["freq"]), "zeta": float(st.get("zeta", 0.0))}, float(st.get("level_g", self.level_all.value())))
+            if st.get("label"):
+                self.table.item(self.table.rowCount() - 1, 1).setText(str(st["label"]))
             self.table.item(self.table.rowCount() - 1, 0).setCheckState(Qt.Checked)
         if "settle_s" in plan:
             self.settle.setValue(float(plan["settle_s"]))
@@ -167,7 +196,8 @@ class ResonanceDialog(QDialog):
                 raise ucn.UcnError(f"row {r + 1}: not a number") from None
             if not ucn.F_MIN <= f <= ucn.F_MAX or not 0 < a <= ucn.MAX_LEVEL_G:
                 raise ucn.UcnError(f"row {r + 1}: frequency or level out of range")
-            steps.append(Step(f"mode{self.table.item(r, 1).text().strip() or r + 1}", f, a, max(z, 0.0)))
+            name = self.table.item(r, 1).text().strip() or str(r + 1)
+            steps.append(Step(f"mode{name}" if name.isdigit() else name.replace(" ", "_"), f, a, max(z, 0.0)))
         if not steps:
             raise ucn.UcnError("no mode is ticked")
         return steps
@@ -259,6 +289,19 @@ class ResonanceDialog(QDialog):
     def _append(self, text: str) -> None:
         self.log_box.appendPlainText(text)
         applog(f"resonance: {text}")
+        if "start the camera now" in text:
+            self._banner("record", "RECORD NOW  (" + (self._current or "") + ")")
+            self._beep(((1200, 250), (1200, 250), (1200, 250)))
+        elif "   saved " in text or "nothing is recorded" in text:
+            self._banner("wait", "recorded - next test is being prepared")
+            self._beep(((700, 500),))
+        elif ": search sweep" in text or ": dwell project" in text:
+            self._current = text.split("  ", 1)[-1].split(":", 1)[0].strip()
+            self._banner("wait", f"{self._current}: preparing (do not record yet)")
+        elif "all modes done" in text:
+            self._banner("done", "ALL DONE")
+        elif "STOPPED" in text:
+            self._banner("done", "STOPPED - see the log")
 
     def _poll(self) -> None:
         try:
