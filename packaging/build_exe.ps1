@@ -42,6 +42,7 @@ foreach ($k in $keep) {
     --hidden-import mpl_toolkits.mplot3d `
     --collect-all imageio_ffmpeg `
     --add-data "rigs;rigs" `
+    --add-data "vibrastudio\shaker\vcs_bridge.ps1;vibrastudio\shaker" `
     run_app.py
 
 $code = $LASTEXITCODE

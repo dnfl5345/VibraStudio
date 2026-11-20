@@ -31,6 +31,7 @@ FREE_LEN_CM = 50.0
 class ImpactView(BaseView):
     rig_setup_requested = Signal()
     mode_frequency_selected = Signal(float)
+    resonance_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -121,6 +122,8 @@ class ImpactView(BaseView):
         self.mode_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.mode_table.setMaximumWidth(260)
         self.ods_btn = QPushButton("Show in 3D ODS →")
+        self.res_btn = QPushButton("Resonance test on the shaker…")
+        self.res_btn.setToolTip("Dwell the shaker (ECON VCS) at the modes found here and record the response.")
 
         self.shape_plot = pg.PlotWidget()
         self.shape_plot.setMaximumWidth(260)
@@ -142,6 +145,7 @@ class ImpactView(BaseView):
         right = QVBoxLayout()
         right.addWidget(self.mode_table, stretch=1)
         right.addWidget(self.ods_btn)
+        right.addWidget(self.res_btn)
         right.addWidget(self.shape_plot, stretch=1)
 
         body = QHBoxLayout()
@@ -166,6 +170,7 @@ class ImpactView(BaseView):
         self.hammer_box.activated.connect(lambda *_: setattr(self, "_hammer_picked", True))
         self.mode_table.itemSelectionChanged.connect(self._mode_selected)
         self.ods_btn.clicked.connect(self._send_to_ods)
+        self.res_btn.clicked.connect(self.resonance_requested.emit)
         self.save_btn.clicked.connect(self._save_results)
         self.dir_box.currentIndexChanged.connect(self._dir_changed)
         self._hit_records: list[tuple[np.ndarray, np.ndarray]] = []

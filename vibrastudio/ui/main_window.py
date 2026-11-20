@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self.view_ods.video_requested.connect(self.open_ods_video)
         self.view_ods.magnify_requested.connect(self.open_magnify)
         self.view_impact.mode_frequency_selected.connect(self._show_mode_in_ods)
+        self.view_impact.resonance_requested.connect(self.open_resonance)
         self.view_trigger.start_stream_requested.connect(self._start_for_trigger)
         self.view_trigger.open_recording_requested.connect(self._open_capture)
         self.playback: RecordingData | None = None
@@ -329,6 +330,16 @@ class MainWindow(QMainWindow):
         self.view_ods.freq_spin.setValue(fn)
         self.tabs.setCurrentWidget(self.view_ods)
         self.statusBar().showMessage(f"ODS frequency set to {fn:.2f} Hz")
+
+    def open_resonance(self) -> None:
+        """Shaker resonance test from the modes of the impact tab (ECON VCS)."""
+        from .resonance_dialog import ResonanceDialog
+        heights = {s.name: float(s.position_cm[2]) for s in self.rig.sensors} if self.rig else {}
+        modes = [{"fn": m["fn"], "zeta": m["zeta"]} for m in self.view_impact.modes]
+        dlg = ResonanceDialog(self, lambda: self.engine, self.cfg.enabled_channels(), modes, heights)
+        self._resonance_dialog = dlg                  # keep it alive; it is not modal
+        dlg.show()
+        log(f"resonance dialog opened with {len(modes)} modes")
 
     # -- file playback -----------------------------------------------------
     def _on_source_changed(self, index: int) -> None:

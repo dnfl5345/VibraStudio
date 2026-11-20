@@ -341,6 +341,30 @@ def _rigcheck() -> int:
     return 0 if out.get("ok") else 1
 
 
+def _vcscheck() -> int:
+    """Headless: can this program reach the ECON vibration controller software?
+
+    VibraStudio.exe --vcscheck   ->  vcscheck.json next to the program. Nothing is started or stopped.
+    """
+    import json
+    from pathlib import Path
+
+    from . import __version__
+    out: dict = {"version": __version__, "frozen": bool(getattr(sys, "frozen", False))}
+    try:
+        from .shaker.vcs import Vcs, vcs_process_running
+        v = Vcs()
+        s = v.status()
+        v.close()
+        out.update(bridge=True, vcs_process=vcs_process_running(), connected=s.connected, line=s.line(), status=s.raw)
+    except Exception as exc:  # noqa: BLE001
+        out.update(bridge=False, error=str(exc))
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
+    (base / "vcscheck.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(out, indent=1, ensure_ascii=False))
+    return 0 if out.get("bridge") else 1
+
+
 def main() -> int:
     if "--magnify" in sys.argv:
         i = sys.argv.index("--magnify")
@@ -352,6 +376,8 @@ def main() -> int:
         return _selftest()
     if "--rigcheck" in sys.argv:
         return _rigcheck()
+    if "--vcscheck" in sys.argv:
+        return _vcscheck()
     if "--livecheck" in sys.argv:
         i = sys.argv.index("--livecheck")
         try:

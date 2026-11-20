@@ -44,6 +44,12 @@ Python(PySide6 + pyqtgraph)으로 구현했습니다.
     - 카메라 나이퀴스트 위 주파수도 지정 가능(접힌 주파수에서 읽음). 결과: `synthesis_vs_video.mp4`, `synthesis_shapes.png`, JSON의 `synthesis`
     - 명령줄: 위 명령에 `--synth [--synth-freqs 5,18.9,37.8] [--synth-sensors S2,S8] [--synth-source auto|sensors|fusion]`
 - **충격 시험도 리그 기준**: Impact Test 탭은 적용된 리그의 센서 위치·축을 쓰고, 구조물 위 센서만 응답으로 사용(여분 입력 제외). 해머 입력은 리그 파일의 `"hammer": {"channel": "cDAQ9189-233EBC6Mod*/ai0", "sensitivity_mv_n": 2.25}`로 지정하면 자동 선택(`*`는 슬롯 무관). 리그가 없으면 탭에 빨간 경고가 뜨고, 저장 결과(`meta.json`)에 리그 이름과 응답 채널별 위치·방향이 기록됨
+- **가진기 공진 시험 (Impact Test 탭 → `Resonance test on the shaker…`)**: 충격 시험에서 찾은 모드(주파수·감쇠)를 표로 가져와, 모드마다 정현 정지 가진(dwell) 프로젝트를 만들어 ECON 진동 제어 소프트웨어(VCS 5)로 차례로 실행
+  - VCS의 외부 제어(COM)는 시작·정지·프로젝트 열기만 지원하므로, 사용자가 VCS에서 저장한 프로젝트(템플릿)의 프로파일·스케줄 숫자만 바꿔 새 프로젝트(`*.ucn`)를 만든다. 채널 표·감도·한계·제어 설정은 템플릿 그대로
+  - 순서: 프로젝트 생성 → VCS가 열고 시작 → **자체 가속도계로 가진대의 실제 주파수·수준 확인**(다르면 즉시 정지) → 위상으로 공진 주파수 추정, 벗어나 있으면 한 번 옮김 → 전 채널 기록 → 정지 → 다음 모드
+  - 안전: 쓸 수 있는 수준은 최대 1 g, 어떤 센서든 한계(기본 30 g)를 넘으면 정지, VCS가 요청과 다른 수준을 보고하면 정지
+  - 준비: VCS(Vibration Control)를 직접 실행해 Sine 시험을 열어 둔다(관리자 권한 필요). 템플릿은 평탄한 2점 프로파일 + 스케줄에 Dwell 1줄인 Sine 프로젝트. Windows 레지스트리는 건드리지 않음(32비트 PowerShell 중계 + 등록 없는 COM)
+  - 결과: `outputs\resonance_날짜_시각\` 에 모드별 `*.ucn`, `*.npz`(전 채널), `resonance.json`. 화면 없이: `python tools\resonance_check.py --template T.ucn --step 46.6:0.03:0.011`
 - **재생 시 리그 재적용**: 리그가 적용된 상태에서 다른 센서 맵으로 녹화된 파일을 열면, 물리 채널 기준으로 리그를 적용할지 물음
 - **오프라인 섀시 처리**: 등록돼 있지만 응답하지 않는 섀시(분리된 섀시)는 연결 시 자동 제외되고, 옛 설정에 남은 채널은 시작 시 확인 후 제외
 - **헤드리스 수집 테스트**: `VibraStudio.exe --livecheck 30` → exe 옆 `livecheck.txt/json` (소스 실행 시 `outputs/`)
