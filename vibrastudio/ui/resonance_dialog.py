@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
 from ..applog import log as applog
 from ..shaker import ucn
 from ..shaker.resonance import Plan, ResonanceRun, Step
-from ..shaker.vcs import Vcs, VcsError
+from ..shaker.vcs import Vcs, VcsError, vcs_process_running
 
 DEFAULT_TEMPLATE = Path("outputs") / "vcs" / "dwell_template.ucn"
 COLS = ["Run", "Mode", "Frequency (Hz)", "Damping (%)", "Half-power band (Hz)", "Base level (g peak)"]
@@ -71,7 +71,7 @@ class ResonanceDialog(QDialog):
         self.settle = QDoubleSpinBox(); self.settle.setRange(2, 300); self.settle.setValue(10); self.settle.setSuffix(" s")
         self.record = QDoubleSpinBox(); self.record.setRange(2, 29); self.record.setValue(20); self.record.setSuffix(" s")
         self.limit = QDoubleSpinBox(); self.limit.setRange(0.5, 500); self.limit.setValue(30); self.limit.setSuffix(" g")
-        self.tune = QCheckBox("Move once to the resonance estimated from the phase"); self.tune.setChecked(True)
+        self.tune = QCheckBox("Find the resonance first (narrow sweep, +/-3 %), then dwell there"); self.tune.setChecked(True)
         self.base_box = QComboBox()
         for c in self.channels:
             self.base_box.addItem(c.label)
@@ -168,15 +168,13 @@ class ResonanceDialog(QDialog):
             if Path(path).suffix.lower() != ".ucn":
                 raise ucn.UcnError("not a project saved by VCS (*.ucn)")
             p = ucn.read(path)
-            if p.entries[0].kind != ucn.DWELL:
-                raise ucn.UcnError("the schedule entry is not a dwell")
             self.tpl_label.setText(f"Template: {p.describe()}. Channels, limits and control settings are taken from it.")
             self.tpl_label.setStyleSheet("")
             self.settings.setValue("vcs_template", path)
             return True
         except (OSError, ucn.UcnError) as exc:
-            self.tpl_label.setText(f"Template not usable: {exc}. In VCS make a Sine test with a flat two-point profile and "
-                                   "one Dwell entry in the schedule, then File > Save As a project (*.ucn) and choose it here.")
+            self.tpl_label.setText(f"Template not usable: {exc}. Choose a Sine project saved by VCS (*.ucn) with a flat two-point "
+                                   "profile and one entry (sweep or dwell) in the schedule.")
             self.tpl_label.setStyleSheet("color: #e06c75;")
             return False
 
@@ -198,8 +196,9 @@ class ResonanceDialog(QDialog):
             resp = [i for i, c in enumerate(self.channels) if i != base and c.direction == d and not c.label.upper().startswith("HAMMER")]
         out = Path("outputs") / f"resonance_{datetime.now():%Y%m%d_%H%M%S}"
         self.settings.setValue("vcs_level", self.level_all.value())
-        return Plan(self.tpl_edit.text().strip(), str(out), self._steps(), self.settle.value(), self.record.value(),
-                    self.tune.isChecked(), self.limit.value(), base, resp)
+        return Plan(self.tpl_edit.text().strip(), str(out), self._steps(), settle_s=self.settle.value(),
+                    record_s=self.record.value(), search=self.tune.isChecked(), limit_g=self.limit.value(),
+                    base=base, responses=resp)
 
     def _make_only(self) -> None:
         try:
@@ -217,9 +216,8 @@ class ResonanceDialog(QDialog):
             return
         try:
             plan = self._plan()
-            s = self.vcs.status()
-            if not s.connected:
-                raise VcsError("VCS does not answer. Start Vibration Control (as administrator) and open the Sine test.")
+            if not self.vcs.status().connected and not vcs_process_running():
+                raise VcsError("VCS is not running. Start Vibration Control and open the Sine test.")
         except (ucn.UcnError, VcsError, OSError) as exc:
             self._append(f"not started: {exc}")
             return

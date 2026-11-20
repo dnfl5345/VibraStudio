@@ -4,7 +4,7 @@ VCS must be running with the Sine test open (see vibrastudio/shaker). VibraStudi
 (it would hold the DAQ).
 
   .venv312\Scripts\python.exe tools\resonance_check.py --template T.ucn --step 46.6:0.02:0.011 [--step ...]
-      [--settle 8] [--record 10] [--no-tune] [--limit 20] [--rig rigs\cantilever_8triax.json] [--no-daq]
+      [--settle 8] [--record 10] [--no-search] [--limit 20] [--rig rigs\cantilever_8triax.json] [--no-daq]
   .venv312\Scripts\python.exe tools\resonance_check.py --status
 """
 import argparse
@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vibrastudio.shaker.resonance import Plan, ResonanceRun, Step  # noqa: E402
-from vibrastudio.shaker.vcs import Vcs  # noqa: E402
+from vibrastudio.shaker.vcs import Vcs, vcs_process_running  # noqa: E402
 
 
 def main() -> int:
@@ -31,7 +31,7 @@ def main() -> int:
     ap.add_argument("--settle", type=float, default=8.0)
     ap.add_argument("--record", type=float, default=10.0)
     ap.add_argument("--limit", type=float, default=20.0)
-    ap.add_argument("--no-tune", action="store_true")
+    ap.add_argument("--no-search", action="store_true")
     ap.add_argument("--no-daq", action="store_true")
     ap.add_argument("--rig", default=str(Path(__file__).resolve().parents[1] / "rigs" / "cantilever_8triax.json"))
     ap.add_argument("--out")
@@ -43,8 +43,8 @@ def main() -> int:
     if a.status:
         print(s.raw)
         vcs.close()
-        return 0 if s.connected else 1
-    if not s.connected:
+        return 0 if (s.connected or vcs_process_running()) else 1
+    if not s.connected and not vcs_process_running():
         vcs.close()
         return 1
 
@@ -79,7 +79,8 @@ def main() -> int:
         p = [float(v) for v in txt.split(":")]
         steps.append(Step(f"mode{n}", p[0], p[1], p[2] if len(p) > 2 else 0.0))
     out = a.out or str(Path("outputs") / f"resonance_{datetime.now():%Y%m%d_%H%M%S}")
-    plan = Plan(a.template, out, steps, a.settle, a.record, not a.no_tune, a.limit, base, resp)
+    plan = Plan(a.template, out, steps, settle_s=a.settle, record_s=a.record, search=not a.no_search,
+                limit_g=a.limit, base=base, responses=resp)
     done = {}
     run = ResonanceRun(vcs, plan, lambda: engine, labels, lambda t: print(t, flush=True),
                        lambda ok, results: done.update(ok=ok))

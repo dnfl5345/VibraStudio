@@ -34,6 +34,17 @@ MAX_LEVEL_G = 1.0              # nothing above this is ever written
 F_MIN, F_MAX = 2.0, 2000.0
 
 
+# A dwell entry as VCS writes it (49 words: 18.9 Hz, 50 s), used when the template's entry is a sweep.
+# The record has the same size for both kinds, so it can take the place of a sweep entry.
+ENTRY_BYTES = 196
+DWELL_RECORD = bytes.fromhex(
+    "1000000000000000000000000000000000000000000000003333974100000000000000003200000000000000b0030000"
+    "000000000000803f04000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000070420000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000048e17a3fcdcccc3d6f12833a00000000ef3b353f08ceb43fce4d003fc164ff3f0000000000000000"
+    "00000000")
+
+
 class UcnError(ValueError):
     pass
 
@@ -193,10 +204,12 @@ def make_dwell(template: str | Path, out: str | Path, freq: float, level_g: floa
         raise UcnError("dwell time outside 1-3600 s")
     src = Path(template).read_bytes()
     tpl = read(template)
-    if tpl.entries[0].kind != DWELL:
-        raise UcnError("the template's schedule entry is not a dwell")
     L = _layout(src)
     buf = bytearray(src)
+    if tpl.entries[0].kind == SWEEP:                    # a sweep project: its entry becomes a dwell
+        assert len(DWELL_RECORD) == ENTRY_BYTES
+        for o in tpl.entries[0].offsets:
+            buf[o:o + ENTRY_BYTES] = DWELL_RECORD
     _write_profile(buf, L, freq, freq + band_hz, level_g)
     f32 = struct.unpack("<f", struct.pack("<f", freq))[0]
     for o in tpl.entries[0].offsets:
@@ -207,7 +220,7 @@ def make_dwell(template: str | Path, out: str | Path, freq: float, level_g: floa
     Path(out).write_bytes(bytes(buf))
     got = read(out)
     e = got.entries[0]
-    ok = (abs(e.freq - freq) < 1e-3 and e.time_s == int(round(seconds)) and len(got.points) == 2
+    ok = (e.kind == DWELL and abs(e.freq - freq) < 1e-3 and e.time_s == int(round(seconds)) and len(got.points) == 2
           and all(abs(a - level_g) < 1e-5 for _, a in got.points) and abs(got.points[0][0] - freq) < 1e-3)
     if not ok or len(buf) != len(src):
         Path(out).unlink(missing_ok=True)

@@ -79,8 +79,7 @@ class Status:
     def line(self) -> str:
         if not self.connected:
             if vcs_process_running():
-                return ("VCS is running but does not answer: open the Sine test in VCS; if it is open, "
-                        "start VibraStudio as administrator too (VCS runs as administrator)")
+                return "VCS is running (its read-out starts once a project has been opened from here)"
             return "VCS not running: start Vibration Control and open the Sine test"
         s = f"{TEST_TYPES.get(self.test_type, self.test_type)}: {self.run_text}"
         if self.run not in (IDLE,):
