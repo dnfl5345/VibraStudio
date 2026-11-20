@@ -140,10 +140,39 @@ def _check(freq: float, level_g: float) -> None:
         raise UcnError(f"level {level_g} g outside 0-{MAX_LEVEL_G} g")
 
 
+def _scale_curves(buf: bytearray, a_old: float, a_new: float, limits_db: list[float]) -> int:
+    """Rescale the stored profile and limit curves (long runs of one value) to the new level.
+
+    VCS draws these curves when a project is opened. They are redrawn from the profile table when
+    a test starts, but a project whose curves and table disagree is not something VCS ever writes.
+    """
+    import numpy as np
+    ratios = [1.0] + [10.0 ** (d / 20.0) for d in limits_db]
+    n_runs = 0
+    for shift in range(4):
+        n = (len(buf) - shift) // 4
+        v = np.frombuffer(bytes(buf[shift:shift + 4 * n]), dtype="<f4")
+        same = np.flatnonzero(v[1:] != v[:-1])                      # ends of constant runs
+        starts = np.r_[0, same + 1]
+        ends = np.r_[same, n - 1]
+        for s0, e0 in zip(starts, ends):
+            if e0 - s0 + 1 < 1024 or not np.isfinite(v[s0]) or v[s0] <= 0:
+                continue
+            if any(abs(float(v[s0]) / (a_old * r) - 1.0) < 2e-3 for r in ratios):
+                new = np.full(e0 - s0 + 1, float(v[s0]) * a_new / a_old, dtype="<f4").tobytes()
+                buf[shift + 4 * s0: shift + 4 * (e0 + 1)] = new
+                n_runs += 1
+    return n_runs
+
+
 def _write_profile(buf: bytearray, L: dict, f_lo: float, f_hi: float, level_g: float) -> None:
     if L["n_points"] != 2:
         raise UcnError("the template profile must have two breakpoints (flat level)")
     a = level_g * G
+    a_old = _f(buf, L["points"] + 12)
+    if abs(_f(buf, L["points"] + 48 + 12) - a_old) > 1e-4 * a_old:
+        raise UcnError("the template profile is not flat")
+    _scale_curves(buf, a_old, a, [_f(buf, L["points"] + 32 + 4 * k) for k in range(4)])
     for i, f in enumerate((f_lo, f_hi)):
         o = L["points"] + 48 * i
         struct.pack_into("<f", buf, o, f)
