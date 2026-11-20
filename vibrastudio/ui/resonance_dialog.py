@@ -104,7 +104,7 @@ class ResonanceDialog(QDialog):
         self._poll()
 
     # -- table ---------------------------------------------------------------
-    def _add_row(self, m: dict | None) -> None:
+    def _add_row(self, m: dict | None, level: float | None = None) -> None:
         r = self.table.rowCount()
         self.table.insertRow(r)
         chk = QTableWidgetItem(); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
@@ -112,12 +112,30 @@ class ResonanceDialog(QDialog):
         zeta = float(m.get("zeta", 0.0)) if m else 0.0
         chk.setCheckState(Qt.Checked if (m is None or 5.0 <= fn <= 400.0) else Qt.Unchecked)
         self.table.setItem(r, 0, chk)
-        vals = [f"{r + 1}", f"{fn:.2f}", f"{100 * zeta:.2f}", f"{2 * zeta * fn:.2f}", f"{self.level_all.value():.3f}"]
+        vals = [f"{r + 1}", f"{fn:.2f}", f"{100 * zeta:.2f}", f"{2 * zeta * fn:.2f}", f"{(self.level_all.value() if level is None else level):.3f}"]
         for c, v in enumerate(vals, start=1):
             it = QTableWidgetItem(v)
             if c == 4:
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(r, c, it)
+
+    def load_plan(self, plan: dict) -> None:
+        """Fill the dialog from a plan: {template, steps: [{freq, level_g, zeta}], settle_s, record_s, search, limit_g}."""
+        if plan.get("template"):
+            self.tpl_edit.setText(str(plan["template"]))
+        self.table.setRowCount(0)
+        for st in plan.get("steps", []):
+            self._add_row({"fn": float(st["freq"]), "zeta": float(st.get("zeta", 0.0))}, float(st.get("level_g", self.level_all.value())))
+            self.table.item(self.table.rowCount() - 1, 0).setCheckState(Qt.Checked)
+        if "settle_s" in plan:
+            self.settle.setValue(float(plan["settle_s"]))
+        if "record_s" in plan:
+            self.record.setValue(float(plan["record_s"]))
+        if "limit_g" in plan:
+            self.limit.setValue(float(plan["limit_g"]))
+        if "search" in plan:
+            self.tune.setChecked(bool(plan["search"]))
+        self._show_template()
 
     def _load_csv(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "modes.csv of a saved impact test", "outputs", "modes.csv (*.csv)")

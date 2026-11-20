@@ -341,6 +341,54 @@ def _rigcheck() -> int:
     return 0 if out.get("ok") else 1
 
 
+def _resonance_autorun(win, plan_path: str) -> None:
+    """VibraStudio.exe --resonance PLAN.json: start streaming, open the shaker dialog, fill it and run.
+
+    PLAN.json: {"template": "...ucn", "steps": [{"freq": 249.6, "level_g": 0.1, "zeta": 0.005}, ...],
+                "settle_s": 10, "record_s": 20, "search": true, "limit_g": 30}
+    """
+    import json
+    import time
+    from pathlib import Path
+
+    from PySide6.QtCore import QTimer
+
+    from .applog import log
+    plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    st = {"phase": 0, "t0": time.time(), "t_stream": 0.0}
+    timer = QTimer(win)
+    timer.setInterval(500)
+
+    def tick() -> None:
+        now = time.time()
+        if st["phase"] == 0:                                   # wait for the hardware scan at start-up
+            if (not win._connecting and win._detected) or now - st["t0"] > 90:
+                if win.engine is None:
+                    win.start_streaming()
+                if win.engine is None:
+                    log("resonance autorun: streaming did not start")
+                    timer.stop()
+                    return
+                st.update(phase=1, t_stream=now)
+        elif st["phase"] == 1:                                 # sensors settle, then the dialog takes over
+            eng = win.engine
+            if eng is None:
+                timer.stop()
+                return
+            if not eng.iepe_settling() and now - st["t_stream"] > 8:
+                timer.stop()
+                win.tabs.setCurrentWidget(win.view_impact)
+                win.open_resonance()
+                dlg = win._resonance_dialog
+                dlg.load_plan(plan)
+                log(f"resonance autorun: {len(plan.get('steps', []))} steps from {plan_path}")
+                dlg._start()
+
+    timer.timeout.connect(tick)
+    timer.start()
+    win._resonance_autorun_timer = timer
+
+
 def _vcscheck() -> int:
     """Headless: can this program reach the ECON vibration controller software?
 
@@ -405,6 +453,8 @@ def main() -> int:
     if "--simulate" in sys.argv:
         win.sidebar.source_box.setCurrentIndex(1)
     win.show()
+    if "--resonance" in sys.argv:
+        _resonance_autorun(win, sys.argv[sys.argv.index("--resonance") + 1])
     return app.exec()
 
 
