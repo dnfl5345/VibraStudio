@@ -11,15 +11,16 @@ if (-not (Test-Path $py)) { Write-Error "venv not found: $py"; exit 1 }
 & $py -m pip install --quiet pyinstaller
 & $py packaging\make_icon.py
 
-# PyInstaller wipes dist\VibraStudio. Recordings and outputs made with the
-# exe live there, so park them outside and put them back after the build.
+# PyInstaller wipes dist\VibraStudio. Recordings, outputs, batch files and check
+# results made with the exe live there, so park everything but the build's own
+# products outside and put it back after the build.
 $app = Join-Path $root (Join-Path $DistPath "VibraStudio")
 $park = Join-Path $root (Join-Path $DistPath "_userdata_keep")
-$keep = @("recordings", "outputs", "vibrastudio_config.json", "selftest.json", "livecheck.txt", "livecheck.json")
+$built = @("VibraStudio.exe", "_internal")
 New-Item -ItemType Directory -Force $park | Out-Null
-foreach ($k in $keep) {
-    $src = Join-Path $app $k
-    if (Test-Path $src) { Move-Item $src (Join-Path $park $k) -Force }
+if (Test-Path $app) {
+    Get-ChildItem $app -Force | Where-Object { $built -notcontains $_.Name } |
+        ForEach-Object { Move-Item -LiteralPath $_.FullName (Join-Path $park $_.Name) -Force }
 }
 
 # nidaqmx 1.x resolves its own and its dependencies' versions through
@@ -47,10 +48,7 @@ foreach ($k in $keep) {
 
 $code = $LASTEXITCODE
 New-Item -ItemType Directory -Force $app | Out-Null
-foreach ($k in $keep) {
-    $src = Join-Path $park $k
-    if (Test-Path $src) { Move-Item $src (Join-Path $app $k) -Force }
-}
+Get-ChildItem $park -Force | ForEach-Object { Move-Item -LiteralPath $_.FullName (Join-Path $app $_.Name) -Force }
 if ((Get-ChildItem $park -Force | Measure-Object).Count -eq 0) { Remove-Item $park }
 
 if ($code -eq 0) {
