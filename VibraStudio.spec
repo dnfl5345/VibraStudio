@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all
 from PyInstaller.utils.hooks import copy_metadata
 
-datas = [('rigs', 'rigs')]
+datas = [('rigs', 'rigs'), ('vibrastudio\\shaker\\vcs_bridge.ps1', 'vibrastudio\\shaker')]
 binaries = []
 hiddenimports = ['pyqtgraph.opengl', 'mpl_toolkits.mplot3d']
 datas += copy_metadata('nidaqmx')

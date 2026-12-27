@@ -11,6 +11,11 @@ not on the table, and reads anything from half to four times the table level nea
 
 The check and the recording use VibraStudio's running acquisition. Without it the shaker is
 still driven, but nothing is verified or saved, and the run says so.
+
+Every project the controller runs is also written down (runlog.py): its profile in plain numbers,
+a timeline of the controller's read-out and of what the sensors did, the recording with the
+acquisition's sample counter, a spectrum, and one figure. A row of run_index.csv names them all,
+so a spectrum can later be matched with the profile that produced it.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import ucn
+from . import runlog, ucn
 from .vcs import ABORTED, ENDED, IDLE, RUNNING, Vcs, VcsError, vcs_window_state
 
 
@@ -139,6 +144,10 @@ class ResonanceRun(threading.Thread):
         self._log, self._done = log, done
         self._halt = threading.Event()
         self.results: list[dict] = []
+        self.projects: list[dict] = []          # one entry per project VCS ran (search sweeps and dwells)
+        self._tl: runlog.Timeline | None = None
+        self._cur: dict | None = None
+        self._log_failed = False
         self.state = "idle"
 
     def request_stop(self) -> None:
@@ -157,6 +166,77 @@ class ResonanceRun(threading.Thread):
         if eng.ring.total < n:
             return None, fs
         return np.asarray(eng.ring.latest(n), float), fs
+
+    def _grab(self, seconds: float):
+        """(samples, fs, counter of the first sample, counter after the last one, clock time of the read) or None."""
+        eng = self.get_engine()
+        if eng is None or getattr(eng, "error", None):
+            return None
+        fs = float(eng.fs)
+        n = min(int(seconds * fs), int(eng.ring.capacity) - int(0.5 * fs))
+        total = int(eng.ring.total)
+        if total < n or n <= 0:
+            return None
+        data, start, end = eng.ring.read_range(total - n)
+        return np.asarray(data, float), fs, int(start), int(end), time.time()
+
+    # -- the written record of what ran ---------------------------------------
+    def _begin(self, step_no: int, kind: str, label: str, proj: Path, lo: float, hi: float, level_g: float) -> None:
+        try:
+            prof = runlog.profile_record(proj)
+            proj.with_suffix(".profile.json").write_text(json.dumps(prof, indent=1), encoding="utf-8")
+            self._tl = runlog.Timeline(self.labels)
+            self._cur = dict(step=step_no, kind=kind, label=label, project=proj.name, profile=proj.with_suffix(".profile.json").name,
+                             opened=datetime.now().isoformat(timespec="seconds"), freq_lo_hz=round(lo, 4), freq_hi_hz=round(hi, 4),
+                             level_g=level_g, seconds=prof["schedule"]["time_s"] if kind == "dwell" else None,
+                             _prof=prof, _path=proj, _spec=None)
+        except Exception as exc:  # noqa: BLE001  the record must never stop a run
+            self._tl, self._cur = None, None
+            self._warn_log(exc)
+
+    def _warn_log(self, exc: Exception) -> None:
+        if not self._log_failed:
+            self._log_failed = True
+            self.log(f"   (run record not written: {exc})")
+
+    def _tick(self, phase: str, s=None) -> None:
+        """One timeline row: the controller's read-out and what the sensors do right now."""
+        if self._tl is None:
+            return
+        try:
+            s = s or self.vcs.status()
+            g = self._grab(1.0)
+            if g is None:
+                eng = self.get_engine()
+                self._tl.add(phase, s, time.time(), int(eng.ring.total) if eng is not None else -1, float("nan"), "", None)
+                return
+            data, fs, _i0, i1, t = g
+            f, ch, amp = runlog.dominant(data, fs)
+            self._tl.add(phase, s, t, i1, f, self.labels[ch] if 0 <= ch < len(self.labels) else "", amp)
+        except Exception as exc:  # noqa: BLE001
+            self._warn_log(exc)
+
+    def _end(self, result: str) -> None:
+        """Close the record of the project that just ran: timeline, figure, index entry."""
+        cur, tl, self._cur, self._tl = self._cur, self._tl, None, None
+        if cur is None or tl is None:
+            return
+        try:
+            proj: Path = cur["_path"]
+            tl.save(proj.with_suffix(".timeline.csv"))
+            cur.update(timeline=proj.with_suffix(".timeline.csv").name, closed=datetime.now().isoformat(timespec="seconds"), result=result)
+            spec = cur["_spec"]
+            if spec is not None:
+                f, amp, x_label = spec
+                rec = dict(sample_start=cur["sample_start"], sample_end=cur["sample_end"]) if "sample_start" in cur else None
+                title = f"{cur['label']}: {'search sweep' if cur['kind'] == 'search' else 'dwell'}  ({cur['opened']})"
+                if runlog.overview(proj.with_suffix(".png"), title, cur["_prof"], tl, f, amp, self.labels, rec, x_label):
+                    cur["figure"] = proj.with_suffix(".png").name
+            entry = {k: v for k, v in cur.items() if not k.startswith("_")}
+            entry["profile_values"] = cur["_prof"]
+            self.projects.append(entry)
+        except Exception as exc:  # noqa: BLE001
+            self._warn_log(exc)
 
     def _over_limit(self) -> str:
         data, fs = self._latest(0.5)
@@ -179,10 +259,12 @@ class ResonanceRun(threading.Thread):
         if hung:
             raise VcsError(f"VCS stopped responding while {what}")
 
-    def _wait(self, seconds: float, what: str) -> None:
-        """Sleep while watching VCS, the sensors and the stop button."""
+    def _wait(self, seconds: float, what: str, each: Callable[[], None] | None = None) -> None:
+        """Sleep while watching VCS, the sensors and the stop button; ``each`` runs on every pass."""
         t_end = time.time() + seconds
         while time.time() < t_end:
+            if each is not None:
+                each()
             if self._halt.is_set():
                 raise VcsError("stopped by the user")
             s = self.vcs.status()
@@ -191,6 +273,7 @@ class ResonanceRun(threading.Thread):
             over = self._over_limit()
             if over:
                 raise VcsError(over)
+            self._tick(what, s)
             time.sleep(0.25)
 
     def _stop_vcs(self) -> None:
@@ -199,6 +282,7 @@ class ResonanceRun(threading.Thread):
             t_end = time.time() + 60
             while time.time() < t_end:
                 s = self.vcs.status()
+                self._tick("stopping", s)
                 if s.run in (IDLE, ENDED, ABORTED) or not s.connected:
                     return
                 time.sleep(0.5)
@@ -239,55 +323,86 @@ class ResonanceRun(threading.Thread):
             over = self._over_limit()
             if over:
                 raise VcsError(over)
+            self._tick("starting", s)
             time.sleep(0.4)
         if abs(s.demand - level_g) > 0.15 * level_g:
             raise VcsError(f"VCS runs {s.demand:.4g} g, asked for {level_g:.4g} g: the project was not read as written")
 
-    def _search(self, step: Step, out: Path, tag: str) -> dict:
+    def _search(self, step: Step, out: Path, tag: str, step_no: int = 0) -> dict:
         """Narrow sweep around the impact frequency; where is the response largest?"""
         p = self.plan
         lo, hi = step.freq * (1 - p.search_width), step.freq * (1 + p.search_width)
         proj = out / f"{tag}_search.ucn"
         ucn.make_sweep(p.template, proj, lo, hi, step.level_g, 1.0, 1)
         self.log(f"{step.label}: search sweep {lo:.2f}-{hi:.2f} Hz at {step.level_g:g} g")
-        self._launch(proj, step.level_g)
-        self.state = "searching"
-        t0, limit = time.time(), 28.0                        # the ring holds about 30 s
-        while time.time() - t0 < limit:
-            if self._halt.is_set():
-                raise VcsError("stopped by the user")
-            s = self.vcs.status()
-            if s.run in (ENDED, IDLE, ABORTED):
-                break
-            over = self._over_limit()
-            if over:
-                raise VcsError(over)
-            time.sleep(0.25)
-        took = time.time() - t0
-        data, fs = self._latest(took + 1.0)
-        self._stop_vcs()
-        if data is None or not p.responses:
-            self.log("   no live sensor data: the search gives nothing, dwelling at the impact frequency")
-            return {}
-        f_pk, a_pk, k, band = sweep_peak(data[p.responses], fs, lo, hi)
-        if not np.isfinite(f_pk):
-            self.log("   no sweep seen by the sensors: dwelling at the impact frequency")
-            return {}
-        edge = min(f_pk - lo, hi - f_pk) < 0.1 * (hi - lo)
-        res = dict(search_lo=lo, search_hi=hi, search_seconds=took, peak_hz=f_pk, peak_g=a_pk,
-                   peak_sensor=self.labels[p.responses[k]], half_power_hz=list(band), peak_at_edge=bool(edge),
-                   gain_over_table=a_pk / step.level_g)
-        self.log(f"   largest response {a_pk:.3g} g on {res['peak_sensor']} at {f_pk:.2f} Hz "
-                 f"(impact test {step.freq:.2f} Hz, {f_pk - step.freq:+.2f}); half-power {band[0]:.2f}-{band[1]:.2f} Hz"
-                 + ("; AT THE EDGE of the sweep: widen the search" if edge else ""))
-        return res
+        self._begin(step_no, "search", step.label, proj, lo, hi, step.level_g)
+        result = "no sensor data"
+        try:
+            self._launch(proj, step.level_g)
+            self.state = "searching"
+            t0, limit = time.time(), 28.0                        # the ring holds about 30 s
+            while time.time() - t0 < limit:
+                if self._halt.is_set():
+                    raise VcsError("stopped by the user")
+                s = self.vcs.status()
+                if s.run in (ENDED, IDLE, ABORTED):
+                    break
+                over = self._over_limit()
+                if over:
+                    raise VcsError(over)
+                self._tick("sweep", s)
+                time.sleep(0.25)
+            took = time.time() - t0
+            g = self._grab(took + 1.0)
+            self._stop_vcs()
+            if g is None or not p.responses:
+                self.log("   no live sensor data: the search gives nothing, dwelling at the impact frequency")
+                return {}
+            data, fs, i0, _i1, t_read = g
+            self._save_search(proj, data, fs, i0, t_read, lo, hi)
+            f_pk, a_pk, k, band = sweep_peak(data[p.responses], fs, lo, hi)
+            if not np.isfinite(f_pk):
+                self.log("   no sweep seen by the sensors: dwelling at the impact frequency")
+                result = "no sweep seen"
+                return {}
+            edge = min(f_pk - lo, hi - f_pk) < 0.1 * (hi - lo)
+            res = dict(search_lo=lo, search_hi=hi, search_seconds=took, peak_hz=f_pk, peak_g=a_pk,
+                       peak_sensor=self.labels[p.responses[k]], half_power_hz=list(band), peak_at_edge=bool(edge),
+                       gain_over_table=a_pk / step.level_g)
+            self.log(f"   largest response {a_pk:.3g} g on {res['peak_sensor']} at {f_pk:.2f} Hz "
+                     f"(impact test {step.freq:.2f} Hz, {f_pk - step.freq:+.2f}); half-power {band[0]:.2f}-{band[1]:.2f} Hz"
+                     + ("; AT THE EDGE of the sweep: widen the search" if edge else ""))
+            result = f"peak {f_pk:.2f} Hz, {a_pk:.3g} g on {res['peak_sensor']}"
+            return res
+        except Exception as exc:
+            result = f"stopped: {exc}"
+            raise
+        finally:
+            self._end(result)
 
-    def _dwell(self, step: Step, freq: float, out: Path, tag: str) -> dict:
+    def _save_search(self, proj: Path, data: np.ndarray, fs: float, i0: int, t_read: float, lo: float, hi: float) -> None:
+        """The sweep as recorded, and every channel's amplitude against the drive frequency."""
+        if self._cur is None:
+            return
+        try:
+            prof = self._cur["_prof"]
+            self._cur.update(runlog.save_recording(proj.with_suffix(".npz"), data, fs, self.labels, i0, t_read, prof))
+            T, F, A = runlog.sweep_response(data, fs, lo, hi)
+            if len(F):
+                runlog.save_spectrum(proj.with_suffix(".spectrum.csv"), F, A.T, self.labels, prof, extra={"time_s": T})
+                self._cur["spectrum"] = proj.with_suffix(".spectrum.csv").name
+                order = np.argsort(F)
+                self._cur["_spec"] = (F[order], A.T[:, order], "drive frequency during the sweep (Hz)")
+        except Exception as exc:  # noqa: BLE001
+            self._warn_log(exc)
+
+    def _dwell(self, step: Step, freq: float, out: Path, tag: str, step_no: int = 0) -> dict:
         p = self.plan
         seconds = int(p.settle_s + p.record_s + 30)
         proj = out / f"{tag}.ucn"
         made = ucn.make_dwell(p.template, proj, freq, step.level_g, seconds)
         self.log(f"{step.label}: dwell project {proj.name} ({made.describe()})")
+        self._begin(step_no, "dwell", step.label, proj, freq, freq, step.level_g)
         self._launch(proj, step.level_g)
         self.state = "settling"
         self._wait(p.settle_s, "settling")
@@ -318,14 +433,50 @@ class ResonanceRun(threading.Thread):
         p = self.plan
         self.state = "recording"
         self.log(f"   recording {p.record_s:g} s  <-- start the camera now")
-        self._wait(p.record_s, "recording")
+        # The ring holds about 30 s, so a longer record is collected piece by piece while it runs.
+        eng = self.get_engine()
+        parts: list[np.ndarray] = []
+        mark = {"first": -1, "next": int(eng.ring.total) if eng is not None else 0, "lost": 0}
+
+        def collect() -> None:
+            e = self.get_engine()
+            if e is None or getattr(e, "error", None):
+                return
+            block, a, b = e.ring.read_range(mark["next"])
+            if b <= a:
+                return
+            if mark["first"] < 0:
+                mark["first"] = a
+            mark["lost"] += a - mark["next"]            # > 0 only if the ring wrapped between two passes
+            if a > mark["next"] and parts:
+                parts.append(np.full((block.shape[0], a - mark["next"]), np.nan, np.float32))
+            parts.append(block.astype(np.float32))
+            mark["next"] = b
+
+        self._wait(p.record_s, "recording", collect)
+        collect()
         s = self.vcs.status()
         res.update(vcs_demand_g=s.demand, vcs_control_g=s.control, vcs_drive_v=s.drive)
-        data, fs = self._latest(p.record_s)
-        if data is None:
+        if not parts:
             return
+        t_read = time.time()
+        data, fs, i0 = np.concatenate(parts, axis=1).astype(float), float(eng.fs), mark["first"]
+        if mark["lost"]:
+            res["samples_lost"] = int(mark["lost"])
+            self.log(f"   WARNING: {mark['lost']} samples were lost while recording (filled with NaN)")
         path = out / f"{res['tag']}.npz"
-        np.savez_compressed(path, data=data.astype(np.float32), fs=fs, channels=np.array(self.labels[: data.shape[0]]))
+        if self._cur is not None:
+            try:
+                prof = self._cur["_prof"]
+                self._cur.update(runlog.save_recording(path, data, fs, self.labels, i0, t_read, prof))
+                f, sp = runlog.spectrum(data, fs, f_max=1000.0)
+                runlog.save_spectrum(path.with_suffix(".spectrum.csv"), f, sp, self.labels, prof)
+                self._cur["spectrum"] = path.with_suffix(".spectrum.csv").name
+                self._cur["_spec"] = (f[1:], sp[:, 1:], "frequency (Hz), spectrum of the recording")
+            except Exception as exc:  # noqa: BLE001
+                self._warn_log(exc)
+        if not path.exists():
+            np.savez_compressed(path, data=data.astype(np.float32), fs=fs, channels=np.array(self.labels[: data.shape[0]]))
         amp = tone(data, fs, res.get("freq_measured") or res["freq_set"])
         res.update(recording=str(path), duration_s=data.shape[1] / fs,
                    amplitude_g={self.labels[i]: float(abs(a)) for i, a in enumerate(amp) if i < len(self.labels)})
@@ -347,13 +498,14 @@ class ResonanceRun(threading.Thread):
                 if self._halt.is_set():
                     raise VcsError("stopped by the user")
                 tag = f"{n:02d}_{step.label}_{step.level_g:g}g".replace(" ", "")
-                found = self._search(step, out, tag) if can_search else {}
+                found = self._search(step, out, tag, n) if can_search else {}
                 freq = round(found["peak_hz"], 2) if found and not found["peak_at_edge"] else step.freq
                 time.sleep(1.0)
-                res = self._dwell(step, freq, out, f"{tag}_{freq:.2f}Hz")
+                res = self._dwell(step, freq, out, f"{tag}_{freq:.2f}Hz", n)
                 res.update(impact_hz=step.freq, search=found)
                 self._record(res, out)
                 self._stop_vcs()
+                self._end(f"{res.get('freq_measured') or freq:.2f} Hz, VCS control {res.get('vcs_control_g', float('nan')):.4g} g")
                 self.results.append(res)
                 self.state = "between"
                 time.sleep(2.0)
@@ -362,12 +514,17 @@ class ResonanceRun(threading.Thread):
             ok = False
             self.log(f"STOPPED: {exc}")
             self._stop_vcs()
+            self._end(f"stopped: {exc}")
         finally:
             self.state = "idle"
             try:
                 (out / "resonance.json").write_text(json.dumps(
                     dict(finished=datetime.now().isoformat(timespec="seconds"), ok=ok, plan=asdict(p),
-                         channels=self.labels, results=self.results), indent=1), encoding="utf-8")
+                         channels=self.labels, results=self.results, log_version=runlog.VERSION, projects=self.projects),
+                    indent=1), encoding="utf-8")
+                runlog.write_index(out, self.projects)
+                if self.projects:
+                    self.log(f"run record: run_index.csv lists {len(self.projects)} projects with profile, timeline, recording and spectrum")
             except OSError:
                 pass
             if self._done is not None:

@@ -50,6 +50,7 @@ Python(PySide6 + pyqtgraph)으로 구현했습니다.
   - 안전: 쓸 수 있는 수준은 최대 1 g, 어떤 센서든 한계(기본 30 g)를 넘으면 정지, VCS가 요청과 다른 수준을 보고하면 정지
   - 준비: VCS(Vibration Control)를 직접 실행해 Sine 시험을 열어 둔다(관리자 권한 필요). 템플릿은 평탄한 2점 프로파일 + 스케줄에 Dwell 1줄인 Sine 프로젝트. Windows 레지스트리는 건드리지 않음(32비트 PowerShell 중계 + 등록 없는 COM)
   - 결과: `outputs\resonance_날짜_시각\` 에 모드별 `*.ucn`, `*.npz`(전 채널), `resonance.json`. 화면 없이: `python tools\resonance_check.py --template T.ucn --step 46.6:0.03:0.011`
+  - **구동 기록 (v1.11.0)**: VCS가 실행한 프로젝트(탐색 스윕, 정지 가진)마다 같은 이름으로 `*.profile.json`(프로파일 꺾임점·한계·스케줄을 숫자로), `*.timeline.csv`(약 0.3초마다 시각, VCS 상태·요구값·제어값·구동 전압, DAQ 샘플 번호, 센서가 본 주파수, 채널별 진폭), `*.npz`(기록 + 첫 샘플의 번호와 시각), `*.spectrum.csv`(정지 가진은 스펙트럼, 스윕은 구동 주파수 대비 응답), `*.png`(한 장 요약)을 남기고, 폴더의 `run_index.csv`가 이들을 한 줄씩 묶음. 타임라인의 `daq_sample`과 기록의 `sample_start`가 같은 카운터라 프로파일·시간·스펙트럼을 나중에 맞출 수 있음. 그림 다시 그리기: `python -m vibrastudio.shaker.runlog 폴더`, 가진기 없이 점검: `python tools\runlog_selftest.py`
 - **재생 시 리그 재적용**: 리그가 적용된 상태에서 다른 센서 맵으로 녹화된 파일을 열면, 물리 채널 기준으로 리그를 적용할지 물음
 - **오프라인 섀시 처리**: 등록돼 있지만 응답하지 않는 섀시(분리된 섀시)는 연결 시 자동 제외되고, 옛 설정에 남은 채널은 시작 시 확인 후 제외
 - **헤드리스 수집 테스트**: `VibraStudio.exe --livecheck 30` → exe 옆 `livecheck.txt/json` (소스 실행 시 `outputs/`)
