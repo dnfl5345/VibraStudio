@@ -75,9 +75,14 @@ class ResonanceDialog(QDialog):
 
         g = QGridLayout()
         self.settle = QDoubleSpinBox(); self.settle.setRange(2, 300); self.settle.setValue(10); self.settle.setSuffix(" s")
-        self.record = QDoubleSpinBox(); self.record.setRange(2, 29); self.record.setValue(20); self.record.setSuffix(" s")
+        self.record = QDoubleSpinBox(); self.record.setRange(2, 120); self.record.setValue(20); self.record.setSuffix(" s")
         self.limit = QDoubleSpinBox(); self.limit.setRange(0.5, 500); self.limit.setValue(30); self.limit.setSuffix(" g")
         self.tune = QCheckBox("Find the resonance first (narrow sweep, +/-3 %), then dwell there"); self.tune.setChecked(True)
+        self.disp = QComboBox()
+        for text, key in (("Auto: record it when it is connected", "auto"), ("On: required, do not start without it", "on"), ("Off", "off")):
+            self.disp.addItem(text, key)
+        self.disp.setCurrentIndex(max(0, self.disp.findData(str(self.settings.value("vcs_cl3000_mode", "auto")))))
+        self.disp.setToolTip("KEYENCE CL-3000 on USB. CL-NavigatorN must be closed while a run records it.")
         self.base_box = QComboBox()
         for c in self.channels:
             self.base_box.addItem(c.label)
@@ -88,6 +93,7 @@ class ResonanceDialog(QDialog):
         g.addWidget(QLabel("Stop if any sensor exceeds"), 0, 4); g.addWidget(self.limit, 0, 5)
         g.addWidget(QLabel("Table (base) sensor"), 1, 0); g.addWidget(self.base_box, 1, 1)
         g.addWidget(self.tune, 1, 2, 1, 4)
+        g.addWidget(QLabel("CL-3000 displacement sensor"), 2, 0); g.addWidget(self.disp, 2, 1, 1, 3)
         lay.addLayout(g)
 
         row = QHBoxLayout()
@@ -164,6 +170,9 @@ class ResonanceDialog(QDialog):
             self.limit.setValue(float(plan["limit_g"]))
         if "search" in plan:
             self.tune.setChecked(bool(plan["search"]))
+        if "cl3000" in plan:
+            mode = {True: "on", False: "off"}.get(plan["cl3000"], str(plan["cl3000"]).lower())
+            self.disp.setCurrentIndex(max(0, self.disp.findData(mode)))
         self._show_template()
 
     def _load_csv(self) -> None:
@@ -244,9 +253,10 @@ class ResonanceDialog(QDialog):
             resp = [i for i, c in enumerate(self.channels) if i != base and c.direction == d and not c.label.upper().startswith("HAMMER")]
         out = Path("outputs") / f"resonance_{datetime.now():%Y%m%d_%H%M%S}"
         self.settings.setValue("vcs_level", self.level_all.value())
+        self.settings.setValue("vcs_cl3000_mode", str(self.disp.currentData()))
         return Plan(self.tpl_edit.text().strip(), str(out), self._steps(), settle_s=self.settle.value(),
                     record_s=self.record.value(), search=self.tune.isChecked(), limit_g=self.limit.value(),
-                    base=base, responses=resp)
+                    base=base, responses=resp, cl3000=str(self.disp.currentData()))
 
     def _make_only(self) -> None:
         try:

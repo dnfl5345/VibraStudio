@@ -31,6 +31,7 @@ from typing import Callable
 import numpy as np
 
 from . import runlog, ucn
+from .cl3000 import Cl3000, Cl3000Error, Recorder as DispRecorder
 from .vcs import ABORTED, ENDED, IDLE, RUNNING, Vcs, VcsError, vcs_window_state
 
 
@@ -55,6 +56,9 @@ class Plan:
     base: int = -1               # channel index of the base (table) accelerometer, -1 = none
     responses: list[int] = field(default_factory=list)
     start_timeout_s: float = 240.0
+    # KEYENCE CL-3000 displacement sensor, recorded during every dwell: "auto" = use it when it answers,
+    # "on" = required (the run stops before any drive if it does not answer), "off" = never.
+    cl3000: str = "auto"
 
 
 def tone(data: np.ndarray, fs: float, f: float) -> np.ndarray:
@@ -148,6 +152,7 @@ class ResonanceRun(threading.Thread):
         self._tl: runlog.Timeline | None = None
         self._cur: dict | None = None
         self._log_failed = False
+        self._cl: Cl3000 | None = None
         self.state = "idle"
 
     def request_stop(self) -> None:
@@ -429,6 +434,54 @@ class ResonanceRun(threading.Thread):
             self.log("   no live sensor data: the frequency is not verified, nothing is recorded")
         return res
 
+    # -- the displacement sensor (optional) ----------------------------------------
+    def _disp_begin(self, eng) -> DispRecorder | None:
+        if self._cl is None:
+            return None
+        try:
+            rec = DispRecorder(self._cl, (lambda: int(eng.ring.total)) if eng is not None else None)
+            rec.begin()
+            return rec
+        except Cl3000Error as exc:
+            self.log(f"   CL-3000: not recorded ({exc})")
+            return None
+
+    def _disp_poll(self, rec: DispRecorder | None) -> None:
+        if rec is None or getattr(rec, "failed", False):
+            return
+        try:
+            rec.poll()
+        except Cl3000Error as exc:
+            rec.failed = True
+            self.log(f"   CL-3000: reading stopped ({exc}); what was read so far is kept")
+
+    def _disp_save(self, rec: DispRecorder | None, res: dict, out: Path, daq_fs: float) -> None:
+        if rec is None:
+            return
+        try:
+            r = rec.result(daq_fs)
+            x, fs = r["disp_mm"].astype(float), float(r["fs"])
+            if x.size == 0:
+                self.log("   CL-3000: no points read")
+                return
+            path = out / f"{res['tag']}.cl3000.npz"
+            np.savez_compressed(path, **r)
+            ok = np.isfinite(x)
+            info = dict(file=path.name, points=int(x.size), fs=fs, no_value=int((~ok).sum()), lost=int(r["samples_lost"]))
+            f = res.get("freq_measured") or res["freq_set"]
+            if ok.all() and fs > 2.5 * f:
+                info["amplitude_um"] = float(abs(tone(x[None, :], fs, f)[0]) * 1000.0)
+                info["mean_mm"] = float(x.mean())
+            res["cl3000"] = info
+            if self._cur is not None:
+                self._cur["cl3000"] = path.name
+            amp = f", {info['amplitude_um']:.3f} um peak at {f:.2f} Hz" if "amplitude_um" in info else ""
+            bad = f", {info['no_value']} points without a value" if info["no_value"] else ""
+            lost = f", {info['lost']} points LOST" if info["lost"] else ""
+            self.log(f"   saved {path.name} ({x.size} points, {fs:.1f} points/s{amp}{bad}{lost})")
+        except (Cl3000Error, OSError, ValueError) as exc:
+            self.log(f"   CL-3000: not saved ({exc})")
+
     def _record(self, res: dict, out: Path) -> None:
         p = self.plan
         self.state = "recording"
@@ -453,10 +506,17 @@ class ResonanceRun(threading.Thread):
             parts.append(block.astype(np.float32))
             mark["next"] = b
 
-        self._wait(p.record_s, "recording", collect)
-        collect()
+        disp = self._disp_begin(eng)
+
+        def collect_all() -> None:
+            collect()
+            self._disp_poll(disp)
+
+        self._wait(p.record_s, "recording", collect_all)
+        collect_all()
         s = self.vcs.status()
         res.update(vcs_demand_g=s.demand, vcs_control_g=s.control, vcs_drive_v=s.drive)
+        self._disp_save(disp, res, out, float(eng.fs) if eng is not None else 0.0)
         if not parts:
             return
         t_read = time.time()
@@ -489,6 +549,21 @@ class ResonanceRun(threading.Thread):
         out.mkdir(parents=True, exist_ok=True)
         ok = True
         try:
+            mode = {True: "on", False: "off"}.get(p.cl3000, str(p.cl3000).lower())
+            if mode in ("auto", "on"):
+                try:
+                    self._cl = Cl3000()
+                    self._cl.open()
+                    first, count, value = self._cl.status()
+                    self.log(f"CL-3000 connected: now {value:.4f} mm (unit {self._cl.unit})"
+                             + ("" if np.isfinite(value) else "  <-- no value: the target is out of range"))
+                except Cl3000Error as exc:
+                    if self._cl is not None:
+                        self._cl.close()
+                    self._cl = None
+                    if mode == "on":
+                        raise VcsError(f"the CL-3000 displacement sensor is required but did not answer: {exc}") from exc
+                    self.log(f"CL-3000 displacement sensor not found: recording without it ({exc})")
             tpl = ucn.read(p.template)
             self.log(f"template: {Path(p.template).name} ({tpl.describe()})")
             can_search = p.search and tpl.entries[0].kind == ucn.SWEEP
@@ -527,5 +602,8 @@ class ResonanceRun(threading.Thread):
                     self.log(f"run record: run_index.csv lists {len(self.projects)} projects with profile, timeline, recording and spectrum")
             except OSError:
                 pass
+            if self._cl is not None:
+                self._cl.close()
+                self._cl = None
             if self._done is not None:
                 self._done(ok, self.results)

@@ -4,7 +4,7 @@ VCS must be running with the Sine test open (see vibrastudio/shaker). VibraStudi
 (it would hold the DAQ).
 
   .venv312\Scripts\python.exe tools\resonance_check.py --template T.ucn --step 46.6:0.02:0.011 [--step ...]
-      [--settle 8] [--record 10] [--no-search] [--limit 20] [--rig rigs\cantilever_8triax.json] [--no-daq]
+      [--settle 8] [--record 10] [--no-search] [--limit 20] [--rig rigs\cantilever_8triax.json] [--no-daq] [--cl3000 auto|on|off]
   .venv312\Scripts\python.exe tools\resonance_check.py --status
 """
 import argparse
@@ -33,6 +33,8 @@ def main() -> int:
     ap.add_argument("--limit", type=float, default=20.0)
     ap.add_argument("--no-search", action="store_true")
     ap.add_argument("--no-daq", action="store_true")
+    ap.add_argument("--cl3000", nargs="?", const="on", default="auto", choices=["auto", "on", "off"],
+                    help="KEYENCE CL-3000 displacement sensor: auto = record it if it answers (default), on = required, off")
     ap.add_argument("--rig", default=str(Path(__file__).resolve().parents[1] / "rigs" / "cantilever_8triax.json"))
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -80,7 +82,7 @@ def main() -> int:
         steps.append(Step(f"mode{n}", p[0], p[1], p[2] if len(p) > 2 else 0.0))
     out = a.out or str(Path("outputs") / f"resonance_{datetime.now():%Y%m%d_%H%M%S}")
     plan = Plan(a.template, out, steps, settle_s=a.settle, record_s=a.record, search=not a.no_search,
-                limit_g=a.limit, base=base, responses=resp)
+                limit_g=a.limit, base=base, responses=resp, cl3000=a.cl3000)
     done = {}
     run = ResonanceRun(vcs, plan, lambda: engine, labels, lambda t: print(t, flush=True),
                        lambda ok, results: done.update(ok=ok))

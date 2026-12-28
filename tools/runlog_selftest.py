@@ -104,6 +104,7 @@ class FakeEngine:
 
 
 REC_S = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
+CL3000 = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--cl3000=")), "on" if "--cl3000" in sys.argv else "off")
 
 
 def main() -> int:
@@ -113,7 +114,7 @@ def main() -> int:
     time.sleep(2.0)
     labels = ["TABLE"] + [f"S{k}_Y" for k in range(1, N_CH)]
     plan = Plan(str(TEMPLATE), str(out), [Step("T1_m2", 46.28, 0.03, 0.004)], settle_s=3, record_s=REC_S, search=True,
-                base=0, responses=list(range(1, N_CH)))
+                base=0, responses=list(range(1, N_CH)), cl3000=CL3000)
     done = threading.Event()
     run = ResonanceRun(vcs, plan, lambda: eng, labels, print, lambda ok, res: done.set())
     run.start(); run.join(timeout=300)

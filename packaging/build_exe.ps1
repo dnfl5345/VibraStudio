@@ -44,6 +44,7 @@ if (Test-Path $app) {
     --collect-all imageio_ffmpeg `
     --add-data "rigs;rigs" `
     --add-data "vibrastudio\shaker\vcs_bridge.ps1;vibrastudio\shaker" `
+    --add-data "vibrastudio\shaker\cl3000_bridge.ps1;vibrastudio\shaker" `
     run_app.py
 
 $code = $LASTEXITCODE

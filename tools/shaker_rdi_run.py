@@ -214,6 +214,8 @@ def main() -> int:
     ap.add_argument("--limit", type=float, default=20.0)
     ap.add_argument("--no-search", action="store_true")
     ap.add_argument("--no-analyze", action="store_true")
+    ap.add_argument("--cl3000", nargs="?", const="on", default="auto", choices=["auto", "on", "off"],
+                    help="KEYENCE CL-3000 displacement sensor: auto = record it if it answers (default), on = required, off")
     ap.add_argument("--post-only", help="existing output folder: copy DAQ files and analyze, no drive")
     a = ap.parse_args()
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -252,6 +254,7 @@ def main() -> int:
            "--settle", str(a.settle), "--record", str(a.record), "--limit", str(a.limit), "--out", str(out)]
     if a.no_search:
         cmd.append("--no-search")
+    cmd += ["--cl3000", a.cl3000]
     p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     cam: dict = {"clock": {k: clk[k] for k in ("offset_s", "half_width_s")}}
